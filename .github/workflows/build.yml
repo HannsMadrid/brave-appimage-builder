@@ -18,9 +18,13 @@ jobs:
       - name: Check Latest Brave Stable Version
         id: version
         run: |
-          LATEST_TAG=$(curl -s "https://api.github.com/repos/brave/brave-browser/releases/latest" | jq -r '.tag_name')
+          # Query /releases/latest first, then fall back to /releases?per_page=100 if needed
+RELEASE_JSON=$(curl -fsSL "https://api.github.com/repos/brave/brave-browser/releases/latest" | jq -c 'select([.assets[]? | (.name | startswith("brave-browser-")) and (.name | endswith("-linux-amd64.zip")) and ((.name | contains("beta") or contains("nightly")) | not)] | any)')
+if [ -z "$RELEASE_JSON" ]; then
+    RELEASE_JSON=$(curl -fsSL "https://api.github.com/repos/brave/brave-browser/releases?per_page=100" | jq -c 'map(select(.draft == false and ([.assets[]? | (.name | startswith("brave-browser-")) and (.name | endswith("-linux-amd64.zip")) and ((.name | contains("beta") or contains("nightly")) | not)] | any))) | .[0]')
+fi
+          LATEST_TAG=$(echo "$RELEASE_JSON" | jq -r '.tag_name')
           echo "tag=$LATEST_TAG" >> $GITHUB_OUTPUT
-          echo "ver=${LATEST_TAG#v}" >> $GITHUB_OUTPUT
 
       - name: Check if Release Already Exists
         id: check_release
@@ -44,12 +48,10 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.version.outputs.tag }}
-          name: "Brave Stable (ByHannsMadrid) ${{ steps.version.outputs.tag }}"
+          name: "Brave Browser Stable (Unofficial ByHannsMadrid) ${{ steps.version.outputs.tag }}"
           body: |
-            Automated unofficial AppImage build of **Brave Stable (ByHannsMadrid)** ${{ steps.version.outputs.tag }}.
-            - **Maintainer:** [Hanns Madrid](https://dev-hanns.madrid.im)
-            - **Contact:** `dev-hanns@madrid.im`
-            - **Repository:** https://github.com/HannsMadrid/brave-appimage-builder
+            Automated unofficial Stable AppImage build of Brave ${{ steps.version.outputs.tag }}.
+            Maintained by **Hanns Madrid (ByHannsMadrid)** • https://dev-hanns.madrid.im • `dev-hanns@madrid.im`
           files: |
             brave-build/*.AppImage
             brave-build/*.AppImage.zsync

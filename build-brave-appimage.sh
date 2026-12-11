@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-# Brave Stable AppImage Builder (ByHannsMadrid)
-# Copyright (c) 2026 Hanns Madrid (HannsMadrid)
-# Homepage: https://dev-hanns.madrid.im | Contact: dev-hanns@madrid.im
-# Licensed under the MIT License
+# Brave Browser Stable (Unofficial ByHannsMadrid) - AppImage Builder
+# Copyright (c) 2026 Hanns Madrid (https://dev-hanns.madrid.im)
+# Licensed under the ByHannsMadrid Source-Available No-Derivatives License
 
 set -euo pipefail
 
@@ -12,106 +11,131 @@ REPO_NAME="brave-appimage-builder"
 WORK_DIR="$PWD/brave-build"
 APPDIR="$WORK_DIR/$APP_NAME.AppDir"
 
+echo "# [1/5] Installing Dependencies & FUSE..."
 echo "=== [1/5] Installing Dependencies & FUSE ==="
 install_deps() {
     if command -v apt-get &> /dev/null; then
-        sudo apt-get update
-        sudo apt-get install -y curl wget jq unzip libfuse2t64 || sudo apt-get install -y curl wget jq unzip libfuse2
+        sudo -n apt-get update 2>/dev/null || sudo apt-get update
+        sudo apt-get install -y curl jq unzip libfuse2t64 || sudo apt-get install -y curl jq unzip libfuse2
     elif command -v dnf &> /dev/null; then
-        sudo dnf install -y curl wget jq unzip fuse fuse-libs
+        sudo dnf install -y curl jq unzip fuse fuse-libs
     elif command -v pacman &> /dev/null; then
-        sudo pacman -Sy --noconfirm curl wget jq unzip fuse2
+        sudo pacman -Sy --noconfirm curl jq unzip fuse2
     else
-        echo "Unsupported package manager. Ensure curl, wget, jq, unzip, and libfuse2 are installed."
+        echo "Ensure curl, jq, unzip, and libfuse2 are installed."
     fi
 }
 install_deps
 
+echo "# [2/5] Configuring AppArmor Sandbox Profile..."
 echo "=== [2/5] Configuring AppArmor Profile for Chromium/Brave Sandbox ==="
 setup_apparmor() {
     if command -v apparmor_parser &> /dev/null && [ -d /etc/apparmor.d ]; then
         echo "Creating AppArmor profile to allow unprivileged user namespaces for Brave-Stable-ByHannsMadrid..."
-        sudo tee /etc/apparmor.d/brave-appimage > /dev/null << 'EOF'
+        sudo tee /etc/apparmor.d/brave-stable-appimage > /dev/null << 'EOF'
 abi <abi/4.0>,
 include <tunables/global>
 
-profile brave-appimage /**/Brave-Stable-ByHannsMadrid*.AppImage flags=(unconfined) {
+profile brave-stable-appimage /**/Brave-Stable-ByHannsMadrid*.AppImage flags=(unconfined) {
   userns,
-  include if exists <local/brave-appimage>
+  include if exists <local/brave-stable-appimage>
 }
 EOF
-        sudo apparmor_parser -r /etc/apparmor.d/brave-appimage || true
+        sudo apparmor_parser -r /etc/apparmor.d/brave-stable-appimage || true
     fi
 }
 setup_apparmor
 
+echo "# [3/5] Fetching Latest Brave Stable Release..."
 echo "=== [3/5] Fetching Latest Brave Stable Release ==="
 rm -rf "$APPDIR"
 mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/icons/hicolor/256x256/apps" "$APPDIR/usr/share/metainfo"
 cd "$WORK_DIR"
 
-LATEST_TAG=$(curl -s "https://api.github.com/repos/brave/brave-browser/releases/latest" | jq -r '.tag_name')
-VERSION="${LATEST_TAG#v}"
+# Query /releases/latest first, then fall back to /releases?per_page=100 if needed
+RELEASE_JSON=$(curl -fsSL "https://api.github.com/repos/brave/brave-browser/releases/latest" | jq -c 'select([.assets[]? | (.name | startswith("brave-browser-")) and (.name | endswith("-linux-amd64.zip")) and ((.name | contains("beta") or contains("nightly")) | not)] | any)')
+if [ -z "$RELEASE_JSON" ]; then
+    RELEASE_JSON=$(curl -fsSL "https://api.github.com/repos/brave/brave-browser/releases?per_page=100" | jq -c 'map(select(.draft == false and ([.assets[]? | (.name | startswith("brave-browser-")) and (.name | endswith("-linux-amd64.zip")) and ((.name | contains("beta") or contains("nightly")) | not)] | any))) | .[0]')
+fi
 
-if [ -z "$VERSION" ] || [ "$VERSION" == "null" ]; then
-    echo "Error: Could not find a Brave Stable release tag on GitHub."
+if [ -z "$RELEASE_JSON" ] || [ "$RELEASE_JSON" == "null" ]; then
+    echo "Error: Could not find a Brave Stable release on GitHub API."
     exit 1
 fi
 
-ZIP_URL="https://github.com/brave/brave-browser/releases/download/${LATEST_TAG}/brave-browser-${VERSION}-linux-amd64.zip"
+LATEST_TAG=$(echo "$RELEASE_JSON" | jq -r '.tag_name')
+VERSION="${LATEST_TAG#v}"
+ZIP_URL=$(echo "$RELEASE_JSON" | jq -r '.assets[] | select((.name | startswith("brave-browser-")) and (.name | endswith("-linux-amd64.zip")) and ((.name | contains("beta") or contains("nightly")) | not)) | .browser_download_url' | head -n 1)
 
-echo "Downloading Brave Stable v${VERSION}..."
-wget -q --show-progress "$ZIP_URL" -O brave.zip
+if [ -z "$ZIP_URL" ] || [ "$ZIP_URL" == "null" ]; then
+    echo "Error: Could not resolve download URL for Brave Stable (tag: $LATEST_TAG)."
+    exit 1
+fi
+
+echo "# [3/5] Downloading Brave Stable v${VERSION}..."
+echo "Downloading Brave Stable v${VERSION} from ${ZIP_URL}..."
+curl -fL --progress-bar "$ZIP_URL" -o brave.zip
 unzip -q brave.zip -d "$APPDIR/usr/bin/"
 rm brave.zip
 
-echo "=== [4/5] Configuring Persistence (.config), AppStream Metadata & Wrapper ==="
-cp "$APPDIR/usr/bin/product_logo_256.png" "$APPDIR/brave.png"
-cp "$APPDIR/usr/bin/product_logo_256.png" "$APPDIR/usr/share/icons/hicolor/256x256/apps/brave.png"
+# Handle zips that extract into a nested subfolder vs flat into usr/bin
+if [ ! -f "$APPDIR/usr/bin/brave-browser" ]; then
+    SUBDIR=$(find "$APPDIR/usr/bin" -mindepth 1 -maxdepth 2 -name "brave-browser" -exec dirname {} \; | head -n 1)
+    if [ -n "$SUBDIR" ] && [ "$SUBDIR" != "$APPDIR/usr/bin" ]; then
+        mv "$SUBDIR"/* "$APPDIR/usr/bin/"
+        rmdir "$SUBDIR" 2>/dev/null || true
+    fi
+fi
 
-# Desktop Entry with Full Author, Brand, Channel, and URL Metadata
-cat > "$APPDIR/brave.desktop" << EOF
+echo "# [4/5] Configuring Persistence (.config) & Metadata..."
+echo "=== [4/5] Configuring Persistence (.config), Metadata & First-Run Helper ==="
+LOGO_FILE=$(find "$APPDIR/usr/bin" -maxdepth 2 -name "product_logo_256*.png" | head -n 1)
+if [ -z "$LOGO_FILE" ]; then
+    LOGO_FILE=$(find "$APPDIR/usr/bin" -maxdepth 2 -name "product_logo_*.png" | sort -r | head -n 1)
+fi
+if [ -n "$LOGO_FILE" ]; then
+    cp "$LOGO_FILE" "$APPDIR/brave-browser.png"
+    cp "$LOGO_FILE" "$APPDIR/usr/share/icons/hicolor/256x256/apps/brave-browser.png"
+else
+    echo "Warning: No product_logo PNG found inside archive; creating placeholder icon."
+    printf '\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\nIDATx\x9cc\x00\x01\x00\x00\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82' > "$APPDIR/brave-browser.png"
+    cp "$APPDIR/brave-browser.png" "$APPDIR/usr/share/icons/hicolor/256x256/apps/brave-browser.png"
+fi
+
+cat > "$APPDIR/brave-browser.desktop" << EOF
 [Desktop Entry]
 Version=1.0
 Name=Brave Browser Stable (Unofficial ByHannsMadrid)
-GenericName=Web Browser (Stable)
-Comment=Unofficial Brave Browser Stable AppImage packaged ByHannsMadrid (https://dev-hanns.madrid.im)
+GenericName=Web Browser
+Comment=Unofficial Stable AppImage maintained by Hanns Madrid (https://dev-hanns.madrid.im)
 Exec=brave-browser %U
 StartupNotify=true
 Terminal=false
-Icon=brave
+Icon=brave-browser
 Type=Application
 Categories=Network;WebBrowser;
 MimeType=text/html;text/xml;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;
-X-AppImage-Version=${VERSION}
 X-AppImage-Author=Hanns Madrid (ByHannsMadrid)
 X-AppImage-Homepage=https://dev-hanns.madrid.im
 X-AppImage-Contact=dev-hanns@madrid.im
 X-AppImage-Channel=Stable
 EOF
 
-# AppStream Metainfo XML (Shows in GNOME Software, KDE Discover, and AppImage inspectors)
-cat > "$APPDIR/usr/share/metainfo/im.madrid.dev_hanns.brave.appdata.xml" << EOF
+cat > "$APPDIR/usr/share/metainfo/brave-appimage-builder.appdata.xml" << EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
-  <id>im.madrid.dev_hanns.brave</id>
-  <metadata_license>MIT</metadata_license>
-  <project_license>MPL-2.0</project_license>
+  <id>brave-appimage-builder</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>LicenseRef-ByHannsMadrid-NoDerivatives</project_license>
   <name>Brave Browser Stable (Unofficial ByHannsMadrid)</name>
-  <summary>Unofficial Brave Browser Stable AppImage (ByHannsMadrid)</summary>
+  <summary>Unofficial Brave Stable AppImage packaged by Hanns Madrid</summary>
   <description>
-    <p>Portable AppImage build of Brave Browser (Stable channel) packaged and maintained by Hanns Madrid (ByHannsMadrid).</p>
-    <p>Includes isolated portable profile persistence (.config) and AppArmor sandbox support.</p>
+    <p>Portable AppImage distribution of Brave Browser (Stable channel) maintained by Hanns Madrid (ByHannsMadrid).</p>
+    <p>Homepage: https://dev-hanns.madrid.im | Contact: dev-hanns@madrid.im</p>
   </description>
   <url type="homepage">https://dev-hanns.madrid.im</url>
-  <url type="bugtracker">https://github.com/HannsMadrid/brave-appimage-builder/issues</url>
-  <developer id="im.madrid.dev-hanns">
-    <name>Hanns Madrid (ByHannsMadrid)</name>
-  </developer>
-  <update_contact>dev-hanns@madrid.im</update_contact>
-  <releases>
-    <release version="${VERSION}" date="$(date +%Y-%m-%d)" />
-  </releases>
+  <url type="bugtracker">https://github.com/HannsMadrid/brave-appimage-builder</url>
+  <developer_name>Hanns Madrid (ByHannsMadrid)</developer_name>
 </component>
 EOF
 
@@ -119,49 +143,74 @@ cat > "$APPDIR/AppRun" << 'EOF'
 #!/usr/bin/env bash
 HERE="$(dirname "$(readlink -f "${0}")")"
 
-# Portable Persistence: Store bookmarks, extensions, and settings next to the AppImage
-if [ -n "$APPIMAGE" ]; then
+if [[ "${1:-}" == "--about-builder" ]]; then
+    echo "Brave Browser Stable (Unofficial ByHannsMadrid)"
+    echo "Maintained by: Hanns Madrid (ByHannsMadrid)"
+    echo "Homepage: https://dev-hanns.madrid.im"
+    echo "Repository: https://github.com/HannsMadrid/brave-appimage-builder"
+    echo "Contact: dev-hanns@madrid.im"
+    echo "Script License: ByHannsMadrid Source-Available No-Derivatives License"
+    exit 0
+fi
+
+# First-Run AppArmor Helper for Ubuntu 24.04+ / Debian userns restrictions
+setup_apparmor_runtime() {
+    if [ -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+        RESTRICTED=$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)
+        if [ "$RESTRICTED" == "1" ] && [ ! -f "/etc/apparmor.d/brave-stable-appimage" ]; then
+            PROFILE_CONTENT="abi <abi/4.0>,
+include <tunables/global>
+
+profile brave-stable-appimage /**/Brave-Stable-ByHannsMadrid*.AppImage flags=(unconfined) {
+  userns,
+  include if exists <local/brave-stable-appimage>
+}"
+            if command -v zenity &> /dev/null && command -v pkexec &> /dev/null && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+                if zenity --question --title="AppArmor Sandbox Setup" --width=420 \
+                    --text="Ubuntu/Debian restricts unprivileged user namespaces needed by Brave's sandbox.\n\nWould you like to configure the AppArmor profile for Brave-Stable-ByHannsMadrid now?"; then
+                    printf "%s\n" "$PROFILE_CONTENT" | pkexec tee /etc/apparmor.d/brave-stable-appimage > /dev/null
+                    pkexec apparmor_parser -r /etc/apparmor.d/brave-stable-appimage || true
+                fi
+            elif [ -t 0 ]; then
+                echo "AppArmor restricts user namespaces on this system. Configure profile with sudo? [y/N]"
+                read -r ans
+                if [[ "$ans" =~ ^[Yy]$ ]]; then
+                    printf "%s\n" "$PROFILE_CONTENT" | sudo tee /etc/apparmor.d/brave-stable-appimage > /dev/null
+                    sudo apparmor_parser -r /etc/apparmor.d/brave-stable-appimage || true
+                fi
+            fi
+        fi
+    fi
+}
+setup_apparmor_runtime
+
+if [ -n "${APPIMAGE:-}" ]; then
     PORTABLE_CONFIG="$(dirname "$APPIMAGE")/$(basename "$APPIMAGE").config"
 else
     PORTABLE_CONFIG="$HERE/brave.config"
 fi
 mkdir -p "$PORTABLE_CONFIG"
 
-# Info Flag (--about-builder)
-if [[ "${1:-}" == "--about-builder" ]]; then
-    echo "Package: Brave-Stable-ByHannsMadrid"
-    echo "Channel: Stable"
-    echo "Maintainer: Hanns Madrid (ByHannsMadrid)"
-    echo "Homepage: https://dev-hanns.madrid.im"
-    echo "Repository: https://github.com/HannsMadrid/brave-appimage-builder"
-    echo "Contact: dev-hanns@madrid.im"
-    exit 0
-fi
-
-# Manual Update Flag (--update-appimage)
 if [[ "${1:-}" == "--update-appimage" ]]; then
-    echo "Checking for Brave Stable (ByHannsMadrid) updates..."
     if command -v appimageupdatetool &> /dev/null; then
         appimageupdatetool "$APPIMAGE"
         exit 0
     else
-        echo "appimageupdatetool not found. Re-run update.sh or build-brave-appimage.sh to pull the newest release."
+        echo "appimageupdatetool not found. Use Gear Lever or re-run build-brave-appimage.sh."
         exit 1
     fi
 fi
 
-# Launch Brave using the isolated portable config directory
 exec "$HERE/usr/bin/brave-browser" --user-data-dir="$PORTABLE_CONFIG" "$@"
 EOF
 chmod +x "$APPDIR/AppRun"
 
+echo "# [5/5] Packaging AppImage..."
 echo "=== [5/5] Packaging AppImage ==="
-wget -q "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage" -O appimagetool
+curl -fsSL "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage" -o appimagetool
 chmod +x appimagetool
 
 UPDATE_INFO="gh-releases-zsync|${GITHUB_USER}|${REPO_NAME}|latest|${APP_NAME}-*-x86_64.AppImage.zsync"
-
 ARCH=x86_64 ./appimagetool --appimage-extract-and-run -u "$UPDATE_INFO" "$APPDIR" "$PWD/${APP_NAME}-${VERSION}-x86_64.AppImage"
 
 echo "Build complete: $WORK_DIR/${APP_NAME}-${VERSION}-x86_64.AppImage"
-echo "Bookmarks and profile data will automatically persist in ${APP_NAME}-${VERSION}-x86_64.AppImage.config"

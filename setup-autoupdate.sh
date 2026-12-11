@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Sets up daily background updates via systemd user timer for Brave Stable (ByHannsMadrid)
-# Copyright (c) 2026 Hanns Madrid (HannsMadrid) - https://dev-hanns.madrid.im
-# Licensed under the MIT License
+# Daily systemd user timer setup for Brave Browser Stable (Unofficial ByHannsMadrid)
+# Copyright (c) 2026 Hanns Madrid (https://dev-hanns.madrid.im)
+# Licensed under the ByHannsMadrid Source-Available No-Derivatives License
 
 set -euo pipefail
 
@@ -11,9 +11,9 @@ mkdir -p "$SYSTEMD_USER_DIR"
 
 chmod +x "$SCRIPT_DIR/update.sh"
 
-cat > "$SYSTEMD_USER_DIR/brave-appimage-update.service" << EOF
+cat > "$SYSTEMD_USER_DIR/brave-stable-appimage-update.service" << EOF
 [Unit]
-Description=Update Unofficial Brave Stable AppImage (ByHannsMadrid)
+Description=Update Brave Browser Stable (Unofficial ByHannsMadrid)
 After=network-online.target
 Wants=network-online.target
 
@@ -22,9 +22,9 @@ Type=oneshot
 ExecStart=$SCRIPT_DIR/update.sh
 EOF
 
-cat > "$SYSTEMD_USER_DIR/brave-appimage-update.timer" << EOF
+cat > "$SYSTEMD_USER_DIR/brave-stable-appimage-update.timer" << EOF
 [Unit]
-Description=Daily check for Brave Stable (ByHannsMadrid) AppImage updates
+Description=Daily update check for Brave Browser Stable (Unofficial ByHannsMadrid)
 
 [Timer]
 OnCalendar=daily
@@ -36,7 +36,5 @@ WantedBy=timers.target
 EOF
 
 systemctl --user daemon-reload
-systemctl --user enable --now brave-appimage-update.timer
-
-echo "Automatic daily updates enabled for Brave Stable (ByHannsMadrid)!"
-echo "Check timer status anytime with: systemctl --user list-timers"
+systemctl --user enable --now brave-stable-appimage-update.timer
+echo "Daily background updates enabled for Brave Browser Stable (Unofficial ByHannsMadrid)."
